@@ -1,4 +1,8 @@
-# 장면 이미지 CLI 서버 v0.4.2
+# 장면 이미지 CLI 서버 v0.4.3
+
+v0.4.3: Antigravity를 공식 stream-json 입출력 세션으로 실행하며 도구 오류와 image-generator 서브에이전트 대화 ID를 수집합니다. 부모 응답만 종료되고 파일이 없으면 같은 세션에서 기존 작업을 최대 두 번 추가 확인합니다. 전체 대기는 최대 10분입니다. PNG/JPEG의 파일 시그니처와 완료 마커 및 두 차례 크기/수정시각 일치를 확인하고 실제 형식으로 제공합니다. 현재 작업과 연결된 대화의 antigravity-cli/brain 및 기존 antigravity/brain 경로만 검색합니다.
+
+실패한 안티그래비티 작업은 삭제하지 않고 사용자 데이터의 codex-scene-images/<작업 ID>/antigravity-diagnostic.json에 진단 내용을 보관합니다. 해당 작업 폴더에는 프롬프트와 참고 이미지 사본도 남으므로 필요 없어지면 정리할 수 있습니다. 실제 계정에서의 생성 성공은 추가 확인이 필요합니다.
 
 v0.4.2: 최종 CLI 전송 단계에서 신체 구성 지시를 추가합니다. Codex와 Antigravity 모두 동일한 지시를 받으며, 실제 내장 이미지 생성 도구의 프롬프트에 포함하도록 요청합니다. 앉은 자세의 골반·엉덩이 부피와 지지, 팔다리 연결·소유 관계, 가림과 원근을 다룹니다. 실제 도구가 지시를 따르는 정도와 인체 오류 감소는 실계정 생성 비교가 필요합니다.
 
@@ -8,7 +12,7 @@ UI에서 선택한 엔진에 따라 Codex CLI 또는 공식 Antigravity CLI를 �
 
 ## 설치 / 업데이트
 
-1. ZIP의 **index.mjs, antigravity.mjs, references.mjs, generation-instructions.mjs**를 `plugins/codex-scene-image/`에 덮어씁니다.
+1. ZIP의 **index.mjs, antigravity.mjs, antigravity-session.mjs, references.mjs, generation-instructions.mjs**를 `plugins/codex-scene-image/`에 덮어씁니다. 새 파일 antigravity-session.mjs가 반드시 필요합니다.
 2. 기존 UI v0.4.0 또는 UI/UX 수정본을 그대로 사용할 수 있습니다.
 3. `config.yaml`에서 `enableServerPlugins: true`로 설정하고 실리태번 서버를 재시작한 뒤 브라우저를 새로고침합니다.
 4. 사용할 CLI 하나를 서버 컴퓨터의 같은 OS 계정으로 설치하고 로그인합니다. Codex는 `codex login`, 안티그래비티는 `agy`를 한 번 실행해 로그인합니다.

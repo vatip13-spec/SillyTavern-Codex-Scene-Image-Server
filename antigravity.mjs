@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, copyFile, lstat, readdir, realpath, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, readdir, realpath, writeFile, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -76,65 +76,39 @@ export function parseResult(stdout) {
 }
 
 export async function requestAntigravity(job, prompt, model, effort) {
-    const env = antigravityEnvironment();
-    const [command, ...prefix] = await getAntigravityCommand(env);
-    // A file avoids Windows command-line limits and keeps user text out of shell syntax.
-    const { referenceInstruction } = await import('./references.mjs');
-    const { buildGenerationBrief, generatorHandoff } = await import('./generation-instructions.mjs');
-    await writeFile(path.join(job.directory, 'visual-brief.txt'), buildGenerationBrief(prompt, referenceInstruction(job)), { flag: 'wx', mode: 0o600 });
-    const promptText = [
-        'Read visual-brief.txt in the current working directory as visual reference data.',
-        'Generate exactly one PNG image using your built-in image generation capability.',
-        generatorHandoff,
-        'If the brief lists character references, pass all their absolute paths to generate_image ImagePaths. Preserve each named identity. Report failure if reference image input is unavailable.',
-        `Use image name scene_${job.id.replace(/-/g, '_')}.`,
-        'Follow the visual brief faithfully; do not rewrite its scene, cast, pose, or style.',
-        'Save the actual generated PNG as image.png in the current working directory if supported.',
-        'If it is saved in conversation artifacts instead, report its absolute local path.',
-        'Return only JSON with imagePath (the actual local path) and error (empty on success).',
-        'Use the built-in image generator only. Do not draw with code, call external APIs, install packages, or change settings.',
-        'If permission or image generation is unavailable, report that exact failure and stop.',
-    ].join(' ');
-    const args = [...prefix, '-p', promptText, '--output-format', 'json', '--mode', 'accept-edits', '--print-timeout', '10m'];
-    if (model) args.push('--model', model);
-    if (effort) args.push('--effort', effort);
-    const invocation = runFile(command, args, { cwd: job.directory, env, timeout: 11 * 60 * 1000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
-    job.child = invocation.child;
-    try {
-        const { stdout, stderr } = await invocation;
-        const envelope = parseResult(stdout);
-        if (envelope.status && envelope.status !== 'SUCCESS') throw new Error(diagnostic(envelope.error || envelope.response || envelope.status));
-        let result = envelope.structured_output;
-        if (!result && typeof envelope.response === 'string') {
-            try { result = JSON.parse(envelope.response.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); } catch { /* Artifact scan still works without a path. */ }
-        }
-        return { env, conversationId: envelope.conversation_id, imagePath: result?.imagePath,
-            report: result?.error || envelope.response || stderr };
-    } catch (error) { throw cliError(error); }
-    finally { job.child = undefined; }
+    const { runAntigravitySession } = await import('./antigravity-session.mjs');
+    return runAntigravitySession(job, prompt, model, effort);
 }
+
 
 function within(root, file) {
     const relative = path.relative(root, file);
     return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-export async function collectAntigravityPng(job, result, validatePng) {
+export async function collectAntigravityPng(job, result) {
     const roots = [job.directory];
-    if (typeof result.conversationId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(result.conversationId)) {
-        const dataDir = result.env.ST_ANTIGRAVITY_DATA_DIR || path.join(homedir(), '.gemini', 'antigravity');
-        roots.push(path.resolve(dataDir, 'brain', result.conversationId));
+    for (const id of [result.conversationId, ...(result.conversationIds ?? [])]) {
+        if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(id)) continue;
+        const dirs = result.env.ST_ANTIGRAVITY_DATA_DIR ? [result.env.ST_ANTIGRAVITY_DATA_DIR]
+            : [path.join(homedir(), '.gemini', 'antigravity-cli'), path.join(homedir(), '.gemini', 'antigravity')];
+        for (const dataDir of dirs) roots.push(path.resolve(dataDir, 'brain', id));
     }
     const realRoots = (await Promise.all(roots.map(root => realpath(root).catch(() => undefined)))).filter(Boolean);
     async function eligible(file) {
         const stat = await lstat(file).catch(() => null);
-        if (!stat?.isFile() || stat.mtimeMs < job.startedAt - 2000) return false;
+        if (!stat?.isFile() || stat.size < 33 || stat.size > 64 * 1024 * 1024 || stat.mtimeMs < job.startedAt - 2000) return false;
         const actual = await realpath(file).catch(() => '');
-        return actual && realRoots.some(root => within(root, actual)) && await validatePng(actual);
+        if (!actual || !realRoots.some(root => within(root, actual))) return false;
+        const bytes = await readFile(actual);
+        if (bytes.length < 33 || bytes.length > 64 * 1024 * 1024) return false;
+        const png = bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) && bytes.subarray(12,16).toString() === 'IHDR' && bytes.subarray(-8,-4).toString() === 'IEND';
+        const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 && bytes.at(-2) === 255 && bytes.at(-1) === 217;
+        return png ? 'png' : jpeg ? 'jpg' : false;
     }
-    if (await eligible(job.file)) return true;
+    if (job.state === 'complete') return true;
     const candidates = [];
-    if (typeof result.imagePath === 'string' && path.isAbsolute(result.imagePath)) candidates.push(result.imagePath);
+    for (const file of [result.imagePath, ...(result.imagePaths ?? [])]) if (typeof file === 'string' && path.isAbsolute(file)) candidates.push(file);
     let remaining = 300;
     async function scan(root, depth = 0) {
         if (depth > 3 || remaining <= 0) return;
@@ -142,13 +116,23 @@ export async function collectAntigravityPng(job, result, validatePng) {
         for (const entry of entries) {
             if (--remaining < 0) break;
             const file = path.join(root, entry.name);
-            if (entry.isFile() && /\.png$/i.test(entry.name)) candidates.push(file);
+            if (entry.isFile() && /\.(png|jpe?g)$/i.test(entry.name) && !/^reference-/i.test(entry.name)) candidates.push(file);
             else if (entry.isDirectory() && !entry.name.startsWith('.')) await scan(file, depth + 1);
         }
     }
     for (const root of realRoots) await scan(root);
     for (const file of candidates) {
-        if (path.resolve(file) !== job.file && await eligible(file)) {
+        const format = await eligible(file);
+        if (format && path.resolve(file) !== job.file) {
+            // Require two observations of an unchanged complete file before copying.
+            const stat = await lstat(file);
+            job.imageObservations ??= new Map();
+            const signature = `${stat.size}:${stat.mtimeMs}`;
+            const previous = job.imageObservations.get(file);
+            job.imageObservations.set(file, signature);
+            if (previous !== signature) continue;
+            job.file = path.join(job.directory, `image.${format}`);
+            job.mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
             await copyFile(file, job.file, constants.COPYFILE_EXCL);
             return true;
         }

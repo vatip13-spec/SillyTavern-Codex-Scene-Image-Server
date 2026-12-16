@@ -296,9 +296,9 @@ async function runJob(job, prompt, model, effort) {
         if (job.engine === 'antigravity') {
             await mkdir(job.directory, { recursive: true, mode: 0o700 });
             const result = await requestAntigravity(job, prompt, model, effort);
-            if (!await collectAntigravityPng(job, result, validatePng)) {
+            if (!job.mime && !await collectAntigravityPng(job, result, validatePng)) {
                 const details = summarizeReport(result.report);
-                throw new Error(`이번 작업의 PNG 파일을 찾지 못했습니다.${details ? ` 안티그래비티 응답 — ${details}` : ''} agy 로그인과 이미지 생성 권한을 확인해 주세요.`);
+                throw new Error(`이번 작업의 이미지 파일을 찾지 못했습니다.${details ? ` 안티그래비티 응답 — ${details}` : ''}`);
             }
             job.state = 'complete';
             return;
@@ -320,7 +320,8 @@ async function runJob(job, prompt, model, effort) {
     } catch (error) {
         job.state = 'failed';
         job.error = error.message;
-        await rm(job.directory, { recursive: true, force: true }).catch(() => {});
+        if (job.engine === 'antigravity') job.error += ` 진단 로그: ${path.join(job.directory, 'antigravity-diagnostic.json')}`;
+        else await rm(job.directory, { recursive: true, force: true }).catch(() => {});
     }
 }
 
@@ -394,7 +395,7 @@ export async function init(router) {
     router.get('/jobs/:id/image', (req, res) => {
         const job = jobs.get(req.params.id);
         if (job?.owner !== req.user.profile.handle || job.state !== 'complete') return res.sendStatus(404);
-        res.type('png');
+        res.type(job.mime || 'image/png');
         res.set('X-Content-Type-Options', 'nosniff');
         return res.sendFile(job.file, error => {
             if (error && !res.headersSent) res.sendStatus(error.statusCode ?? 404);
